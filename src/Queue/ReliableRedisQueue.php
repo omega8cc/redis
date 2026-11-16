@@ -22,8 +22,13 @@ class ReliableRedisQueue extends RedisQueue implements ReliableQueueInterface {
     // by a single request which takes longer than 1 second.
     $record->timestamp = time();
 
+    // Serialize before the transaction: data that cannot be serialized throws,
+    // and must not leave the shared client inside MULTI for the rest of the
+    // request, where the next pipeline is a fatal error.
+    $serialized = serialize($record);
+
      $this->client->multi();
-     $this->client->hsetnx($this->availableItems, $record->item_id, serialize($record));
+     $this->client->hsetnx($this->availableItems, $record->item_id, $serialized);
      $this->client->lLen($this->availableListKey);
      $this->client->lpush($this->availableListKey, $record->item_id);
      $result = $this->client->exec();

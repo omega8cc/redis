@@ -77,6 +77,37 @@ class RedisQueueTest extends CoreQueueTest {
   }
 
   /**
+   * Data that cannot be serialized leaves no transaction open.
+   *
+   * The client is shared by the cache, lock and queue services: the request's
+   * next cache read and write must still work after the failed item.
+   */
+  public function testReliableQueueUnserializableItem(): void {
+    self::setUpSettings();
+    $client_factory = \Drupal::service('redis.factory');
+    $cache = \Drupal::service('cache.backend.redis')->get('default');
+    $cache->set('before', 'cached');
+
+    $queue = new ReliableRedisQueue($this->randomMachineName(), ['reserve_timeout' => NULL], $client_factory->getClient());
+    $queue->createQueue();
+    try {
+      $queue->createItem(static function () {});
+      $this->fail('A closure was serialized.');
+    }
+    catch (\Exception $e) {
+      $this->assertStringContainsString('Closure', $e->getMessage());
+    }
+
+    $item = $cache->get('before');
+    $this->assertNotFalse($item);
+    $this->assertSame('cached', $item->data);
+    $cache->set('after', 'written');
+    $this->assertSame('written', $cache->get('after')->data);
+    $this->assertSame(0, $queue->numberOfItems());
+    $queue->deleteQueue();
+  }
+
+  /**
    * Overrides \Drupal\system\Tests\Queue\QueueTestQueueTest::testSystemQueue().
    *
    * We override tests from core class we extend to prevent them from running.

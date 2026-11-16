@@ -42,8 +42,13 @@ class ReliablePhpRedis extends ReliableQueueBase {
     // by a single request which takes longer than 1 second.
     $record->timestamp = time();
 
+    // Serialize before the transaction: data that cannot be serialized throws,
+    // and must not leave the shared client inside MULTI, where the request's
+    // later commands would be queued instead of run.
+    $serialized = serialize($record);
+
     $result = $this->client->multi()
-      ->hsetnx($this->availableItems, $record->item_id, serialize($record))
+      ->hsetnx($this->availableItems, $record->item_id, $serialized)
       ->lLen($this->availableListKey)
       ->lpush($this->availableListKey, $record->item_id)
       ->exec();

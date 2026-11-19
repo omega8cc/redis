@@ -59,6 +59,8 @@ class Predis implements ClientInterface {
       }
     }
     else {
+      // No parameters are modified before reading the arguments.
+      // phpcs:ignore PHPCompatibility.FunctionUse.ArgumentFunctionsReportCurrentValue
       $args = func_get_args();
     }
     return (bool) $this->activeClient()->set(...$args)?->getPayload();

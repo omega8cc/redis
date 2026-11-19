@@ -13,26 +13,26 @@ namespace Drupal\redis;
  * pipeline when calling exec(). This also enables implementations that do not
  * pipelines, such as cluster, to make pipeline() a no-op.
  *
- * @method multi(): void
- * @method pipeline(): void
- * @method exec(): ?array
+ * @method void multi()
+ * @method void pipeline()
+ * @method ?array exec()
  *
- * @method get(string $key): string|mixed|false
- * @method set(string $key, mixed $value, mixed $options = null): bool
- * @method del(string $key, ... $keys): false|int
- * @method mget(array $keys): false|list<false|string>
+ * @method string|mixed|false get(string $key)
+ * @method bool set(string $key, mixed $value, mixed $options = null)
+ * @method false|int del(string $key, ... $keys)
+ * @method false|list<false|string> mget(array $keys)
  *
- * @method expire(string $key, int $ttl): bool
+ * @method bool expire(string $key, int $ttl)
  *
- * @method hGetall(string $key): array
- * @method hMset(string $key, array $hash): bool
- * @method hGet(string $key, string $hashKey): string|mixed|false
- * @method hSet(string $key, string $hashKey, mixed $value): bool
+ * @method array hGetall(string $key)
+ * @method bool hMset(string $key, array $hash)
+ * @method string|mixed|false hGet(string $key, string $hashKey)
+ * @method bool hSet(string $key, string $hashKey, mixed $value)
  *
- * @method incr(string $key): int
+ * @method int incr(string $key)
  *
- * @method zAdd(string $key, array|float $score_or_options): false|int
- * @method zCount(string $key, string $start, string $end): false|int
+ * @method false|int zAdd(string $key, array|float $score_or_options)
+ * @method false|int zCount(string $key, string $start, string $end)
  *
  * @method watch(string $key)
  * @method unwatch(string $key)

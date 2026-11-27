@@ -1,6 +1,6 @@
 <?php
 
-class Redis_Tests_Cache_PredisWithEvalFlushUnitTestCase extends Redis_Tests_Cache_AbstractFlushUnitTestCase
+class Redis_Tests_Cache_PredisWithEvalFlushUnitTestCase extends Redis_Tests_Cache_FlushUnitTestCase
 {
     public static function getInfo()
     {

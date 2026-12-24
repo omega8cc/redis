@@ -28,6 +28,7 @@ files[] = lib/Redis/Tests/Cache/PredisShardedFlushUnitTestCase.test
 files[] = lib/Redis/Tests/Cache/PredisShardedWithPipelineFixesUnitTestCase.test
 files[] = lib/Redis/Tests/Client/ClientUnitTestCase.test
 files[] = lib/Redis/Tests/Client/MockFactory.php
+files[] = lib/Redis/Tests/Lock/InterruptedClient.php
 files[] = lib/Redis/Tests/Lock/LockingUnitTestCase.php
 files[] = lib/Redis/Tests/Lock/PhpRedisLockingUnitTestCase.test
 files[] = lib/Redis/Tests/Lock/PredisLockingUnitTestCase.test

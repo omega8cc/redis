@@ -36,6 +36,9 @@ below:
 
  * For Redis <=2.3, use any version of this module <=2.6.
 
+The lock backend requires Redis 2.6.12 or later, whichever mode the cache
+backend uses.
+
 Notes
 -----
 
@@ -377,8 +380,9 @@ Both implementations provide a Redis lock backend. Redis lock backend proved to
 be faster than the default SQL based one when using both servers on the same
 box.
 
-Both backends, thanks to the Redis WATCH, MULTI and EXEC commands, provide
-real race condition free mutexes by using Redis transactions.
+Both backends provide real race condition free mutexes: a lock is acquired by a
+single SET command with the NX and EX options, then renewed and released thanks
+to the Redis WATCH, MULTI and EXEC commands.
 
 Queue backend
 -------------

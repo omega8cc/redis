@@ -16,70 +16,53 @@ class Redis_Lock_Predis extends Redis_Lock_DefaultBackend {
     // Insure that the timeout is at least 1 second, we cannot do otherwise with
     // Redis, this is a minor change to the function signature, but in real life
     // nobody will notice with so short duration.
-    $timeout = ceil(max($timeout, 1));
+    $timeout = (int) ceil(max($timeout, 1));
 
-    // If we already have the lock, check for his owner and attempt a new EXPIRE
-    // command on it.
-    if (isset($this->_locks[$name])) {
+    if (!isset($this->_locks[$name])) {
+      // A single command: of all the clients asking for a free lock at the same
+      // time, only one gets it.
+      if ($client->set($key, $id, 'NX', 'EX', $timeout)) {
+        // Register the lock.
+        return ($this->_locks[$name] = TRUE);
+      }
 
-      // Create a new transaction, for atomicity.
-      $client->watch($key);
-
-      // Global tells us we are the owner, but in real life it could have expired
-      // and another process could have taken it, check that.
+      // The lock is not available, unless it was taken with our own identifier.
       if ($client->get($key) != $id) {
-        $client->unwatch();
-        unset($this->_locks[$name]);
         return FALSE;
       }
-
-      $replies = $client->pipeline(function($pipe) use ($key, $timeout, $id) {
-        $pipe->multi();
-        $pipe->setex($key, $timeout, $id);
-        $pipe->exec();
-      });
-
-      $execReply = array_pop($replies);
-
-      if (FALSE === $execReply[0]) {
-        unset($this->_locks[$name]);
-        return FALSE;
-      }
-
-      return TRUE;
-    }
-    else {
-      $client->watch($key);
-      $owner = $client->get($key);
-
-      if (!empty($owner) && $owner != $id) {
-        $client->unwatch();
-        unset($this->_locks[$name]);
-        return FALSE;
-      }
-
-      $replies = $client->pipeline(function($pipe) use ($key, $timeout, $id) {
-        $pipe->multi();
-        $pipe->setex($key, $timeout, $id);
-        $pipe->exec();
-      });
-
-      $execReply = array_pop($replies);
-
-      // If another client modified the $key value, transaction will be discarded
-      // $result will be set to FALSE. This means atomicity have been broken and
-      // the other client took the lock instead of us.
-      // EXPIRE and SETEX won't return something here, EXEC return is index 0
-      // This was determined debugging, seems to be Predis specific.
-      if (FALSE === $execReply[0]) {
-        return FALSE;
-      }
-
-      // Register the lock and return.
-      return ($this->_locks[$name] = TRUE);
     }
 
-    return FALSE;
+    // We already have the lock, check for his owner and attempt a new EXPIRE
+    // command on it. Create a new transaction, for atomicity.
+    $client->watch($key);
+
+    // Global tells us we are the owner, but in real life it could have expired
+    // and another process could have taken it, check that.
+    if ($client->get($key) != $id) {
+      $client->unwatch();
+      unset($this->_locks[$name]);
+      return FALSE;
+    }
+
+    $replies = $client->pipeline(function($pipe) use ($key, $timeout, $id) {
+      $pipe->multi();
+      $pipe->setex($key, $timeout, $id);
+      $pipe->exec();
+    });
+
+    // The last reply is the one of EXEC, which holds the one of SETEX. If
+    // another client modified the $key value, transaction will be discarded and
+    // Predis gives NULL instead. This means atomicity have been broken and the
+    // other client took the lock instead of us, unless it shares our identifier
+    // and has just renewed the lock too.
+    $execReply = array_pop($replies);
+
+    if (empty($execReply[0]) && $client->get($key) != $id) {
+      unset($this->_locks[$name]);
+      return FALSE;
+    }
+
+    return ($this->_locks[$name] = TRUE);
   }
 
   public function lockMayBeAvailable($name) {
@@ -100,11 +83,35 @@ class Redis_Lock_Predis extends Redis_Lock_DefaultBackend {
   }
 
   public function lockRelease($name) {
-    $client = $this->getClient();
-    $key    = $this->getKey($name);
-    $id     = $this->getLockId();
-
     unset($this->_locks[$name]);
+
+    $this->doRelease($this->getKey($name), $this->getLockId());
+  }
+
+  public function lockReleaseAll($lock_id = NULL) {
+    if (!isset($lock_id) && empty($this->_locks)) {
+      return;
+    }
+
+    $id = isset($lock_id) ? $lock_id : $this->getLockId();
+
+    // We can afford to deal with a slow algorithm here, this should not happen
+    // on normal run because we should have removed manually all our locks.
+    foreach (array_keys($this->_locks) as $name) {
+      $this->doRelease($this->getKey($name), $id);
+    }
+  }
+
+  /**
+   * Delete a lock if it belongs to the given identifier.
+   *
+   * @param string $key
+   *   Redis key of the lock.
+   * @param string $id
+   *   Lock token identifier.
+   */
+  protected function doRelease($key, $id) {
+    $client = $this->getClient();
 
     // Ensure the lock deletion is an atomic transaction. If another thread
     // manages to removes all lock, we can not alter it anymore else we will
@@ -118,26 +125,6 @@ class Redis_Lock_Predis extends Redis_Lock_DefaultBackend {
     }
     else {
       $client->unwatch();
-    }
-  }
-
-  public function lockReleaseAll($lock_id = NULL) {
-    if (!isset($lock_id) && empty($this->_locks)) {
-      return;
-    }
-
-    $client = $this->getClient();
-    $id     = isset($lock_id) ? $lock_id : $this->getLockId();
-
-    // We can afford to deal with a slow algorithm here, this should not happen
-    // on normal run because we should have removed manually all our locks.
-    foreach (array_keys($this->_locks) as $name) {
-      $key   = $this->getKey($name);
-      $owner = $client->get($key);
-
-      if (empty($owner) || $owner == $id) {
-        $client->del(array($key));
-      }
     }
   }
 }

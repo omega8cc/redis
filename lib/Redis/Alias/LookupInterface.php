@@ -24,7 +24,8 @@
  *
  * The field name is in lower case, as the database compares paths without
  * regard to it; the value is kept as it was written. A path which ends in a
- * space is never known: whether this space counts depends on the collation.
+ * space, or has capital letters other than the English ones, is never known:
+ * what it is equal to depends on the collation.
  *
  * The Redis_Path_* classes, which did this up to 7.x-3.19.4, have to stay as
  * they were: while this module is being replaced on a server, PHP may go on
@@ -98,6 +99,18 @@ interface Redis_Alias_LookupInterface
     public function fill($action, $path, array $values);
 
     /**
+     * Get the path to ask the database for before a change is saved
+     *
+     * What is saved for a path is the answer for it in lower case.
+     *
+     * @param string $path
+     *   Without trailing spaces
+     *
+     * @return string
+     */
+    public function normalize($path);
+
+    /**
      * Set what the database says after a change
      *
      * @param array $entries
@@ -117,4 +130,15 @@ interface Redis_Alias_LookupInterface
      *   false if nothing could be removed
      */
     public function flush();
+
+    /**
+     * Forget everything, also when nothing can be saved
+     *
+     * Ends a transaction which something that died has left on the connection.
+     * Removing works without any memory left, too.
+     *
+     * @return boolean
+     *   false if nothing could be removed
+     */
+    public function reset();
 }

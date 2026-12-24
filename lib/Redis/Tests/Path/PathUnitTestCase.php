@@ -144,6 +144,35 @@ abstract class Redis_Tests_Path_PathUnitTestCase extends Redis_Tests_AbstractUni
     }
 
     /**
+     * Tests a connection which something that died has left in a transaction
+     */
+    public function testLeftTransaction()
+    {
+        $backend = $this->getBackend();
+        $client  = $backend->getClient();
+
+        $backend->save(array(array('alias', 'node/7', 'fr', 'node-7')));
+
+        // The server only queues: nothing is known, and nothing is stored.
+        $client->multi();
+        $this->assertIdentical(null, $backend->lookup('alias', 'node/7', 'fr'));
+        $this->assertIdentical(false, $backend->save(array(array('alias', 'node/7', 'fr', 'node-7-new'))));
+        $this->assertIdentical(false, $backend->flush());
+        $client->discard();
+        $this->assertIdentical('node-7', $backend->lookup('alias', 'node/7', 'fr'));
+
+        // An old answer does not stay.
+        $client->multi();
+        $this->assertIdentical(true, $backend->reset());
+        $this->assertIdentical(null, $backend->lookup('alias', 'node/7', 'fr'));
+
+        // Nor does it take a transaction.
+        $backend->save(array(array('alias', 'node/7', 'fr', 'node-7')));
+        $this->assertIdentical(true, $backend->reset());
+        $this->assertIdentical(null, $backend->lookup('alias', 'node/7', 'fr'));
+    }
+
+    /**
      * Tests that lookup is case insensitive and that values keep their case
      */
     public function testCaseInsensitivePathLookup()
@@ -161,9 +190,24 @@ abstract class Redis_Tests_Path_PathUnitTestCase extends Redis_Tests_AbstractUni
         $backend->fill('source', 'node-1-fr', array(LANGUAGE_NONE => false));
         $this->assertIdentical(false, $backend->lookup('source', 'Node-1-FR', 'fr'));
 
-        // Not only for English letters.
+        // A path without any answer says nothing for the one in lower case, if
+        // it is not in lower case itself.
+        $backend->fill('source', 'Node-2-FR', array('fr' => false, LANGUAGE_NONE => false));
+        $this->assertIdentical(null, $backend->lookup('source', 'node-2-fr', 'fr'));
+        $backend->fill('source', 'Node-2-FR', array('fr' => false, LANGUAGE_NONE => 'node/2'));
+        $this->assertIdentical('node/2', $backend->lookup('source', 'node-2-fr', 'fr'));
+
+        // Other letters: what is saved is the answer for the path in lower
+        // case, and only the database can tell what is equal to it.
         $backend->save(array(array('source', "\xC3\x89t\xC3\xA9", 'fr', 'node/2')));
-        $this->assertIdentical('node/2', $backend->lookup('source', "\xC3\xA9T\xC3\x89", 'fr'));
+        $this->assertIdentical('node/2', $backend->lookup('source', "\xC3\xA9T\xC3\xA9", 'fr'));
+        $this->assertIdentical(null, $backend->lookup('source', "\xC3\xA9T\xC3\x89", 'fr'));
+        $this->assertIdentical("\xC3\xA9t\xC3\xA9", $backend->normalize("\xC3\x89T\xC3\xA9"));
+        $this->assertIdentical('Node-1-FR', $backend->normalize('Node-1-FR'));
+
+        // The Kelvin sign is a k in lower case, but not for MySQL.
+        $backend->fill('source', "\xE2\x84\xAAelvin", array('fr' => false));
+        $this->assertIdentical(null, $backend->lookup('source', 'kelvin', 'fr'));
 
         // Only the database can tell whether a trailing space counts.
         $backend->fill('source', 'node-1-fr ', array('fr' => 'node/1'));

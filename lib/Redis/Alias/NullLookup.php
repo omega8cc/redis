@@ -13,12 +13,22 @@ class Redis_Alias_NullLookup implements Redis_Alias_LookupInterface
     {
     }
 
+    public function normalize($path)
+    {
+        return $path;
+    }
+
     public function save(array $entries)
     {
         return false;
     }
 
     public function flush()
+    {
+        return false;
+    }
+
+    public function reset()
     {
         return false;
     }

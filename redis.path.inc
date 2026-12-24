@@ -98,17 +98,20 @@ function redis_path_query($action, $path, array $languages) {
  *   nothing is stored but that every lookup has to ask the database.
  *
  * @return
- *   TRUE if everything has been stored.
+ *   TRUE if everything has been stored, and nothing is left to be done.
  */
 function redis_path_sync(array $rows, $open) {
   if (count($rows) > REDIS_PATH_SYNC_MAX) {
-    return (bool) redis_path_backend_call('flush');
+    redis_path_backend_call('flush');
+    // A slower request may store what it has read before, there is nothing to
+    // prevent it: this has to be done once more when the request ends.
+    return FALSE;
   }
   $entries = array();
   foreach ($rows as $row) {
     foreach (array('alias' => 'source', 'source' => 'alias') as $action => $by) {
       // With most collations a row also answers without its trailing spaces.
-      $path = rtrim($row[$by], ' ');
+      $path = redis_path_backend_get()->normalize(rtrim($row[$by], ' '));
       $value = NULL;
       if (!$open) {
         $found = redis_path_query($action, $path, array($row['language']));
@@ -151,9 +154,21 @@ function redis_path_update($rows = NULL) {
     drupal_static_reset('redis_path_backend_get');
     // Another database may have been left active.
     $active = db_set_active();
-    // Still in a transaction after a fatal error or an exit: it is not known
-    // here whether it will be committed.
-    redis_path_sync($rows, Database::getConnection()->inTransaction());
+    try {
+      // Still in a transaction after a fatal error or an exit: it is not known
+      // here whether it will be committed.
+      $stored = redis_path_sync($rows, Database::getConnection()->inTransaction());
+    }
+    catch (Exception $e) {
+      // The database is gone.
+      $stored = FALSE;
+    }
+    if (!$stored) {
+      // Or Redis has no memory left, or something that died has left the
+      // connection in a transaction. No answer is better than an old one.
+      drupal_static_reset('redis_path_backend_get');
+      redis_path_backend_call('reset');
+    }
     db_set_active($active);
   }
 }

@@ -460,6 +460,9 @@ and therefore won't benefit at all from being sharded.
 It answers a path as the newest {url_alias} row does, the page language before
 no language, as Drupal core. path_save() and path_delete() keep it in line; if
 you write into the {url_alias} table yourself, clear all caches afterwards.
+An alias with capital letters other than the English ones is looked up in the
+database whenever it is asked for: only its collation tells what is equal to it.
+This has to be a case insensitive one, as it is by default.
 
 Cache
 -----

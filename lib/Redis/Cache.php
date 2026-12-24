@@ -524,6 +524,12 @@ class Redis_Cache
 
                 if (!$this->isSharded) {
                       $this->backend->flush();
+                } else if ('cache_path' === $this->bin) {
+                    // The path lookup backend lives in this bin too, and has
+                    // no flush time to check its values against.
+                    $className = Redis_Client::getClass('Redis_Alias_');
+                    $path = new $className(Redis_Client::getClient(), $this->bin, Redis_Client::getDefaultPrefix($this->bin));
+                    $path->flush();
                 }
             } else {
                 if (!$this->isSharded) {

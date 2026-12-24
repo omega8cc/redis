@@ -8,23 +8,154 @@
  */
 
 /**
+ * Most changed rows to read again from the database one by one.
+ *
+ * Each costs two or more queries. Past this number (a language being deleted,
+ * a mass update) everything stored is removed instead, and each path in use
+ * then costs one query when it is next looked up.
+ */
+define('REDIS_PATH_SYNC_MAX', 500);
+
+/**
  * Get Redis path lookup backend.
  *
- * @return Redis_Path_HashLookupInterface
+ * @return Redis_Alias_LookupInterface
  */
 function redis_path_backend_get() {
   $hashLookup = &drupal_static(__FUNCTION__, null);
 
   if (null === $hashLookup) {
     try {
-      $className = Redis_Client::getClass(Redis_Client::REDIS_IMPL_PATH);
+      $className = Redis_Client::getClass('Redis_Alias_');
       $hashLookup = new $className(Redis_Client::getClient(), 'cache_path', Redis_Client::getDefaultPrefix('cache_path'));
     } catch (Exception $e) {
-      $hashLookup = new Redis_Path_NullHashLookup();
+      $hashLookup = new Redis_Alias_NullLookup();
     }
   }
 
   return $hashLookup;
+}
+
+/**
+ * Call the path lookup backend.
+ *
+ * @param $method
+ *   Method of Redis_Alias_LookupInterface, its arguments follow.
+ *
+ * @return
+ *   What the method returns. When the connection is lost, NULL, as for a path
+ *   it knows nothing about, and the database answers the rest of the request.
+ */
+function redis_path_backend_call($method) {
+  $args = func_get_args();
+  array_shift($args);
+  try {
+    return call_user_func_array(array(redis_path_backend_get(), $method), $args);
+  }
+  catch (Exception $e) {
+    $hashLookup = &drupal_static('redis_path_backend_get');
+    $hashLookup = new Redis_Alias_NullLookup();
+    return NULL;
+  }
+}
+
+/**
+ * Read the newest row for a path from the database.
+ *
+ * @param $action
+ *   'alias' to find the alias of a system path, 'source' to find the system
+ *   path of an alias.
+ * @param $path
+ *   The system path or the alias.
+ * @param $languages
+ *   The languages to look in: one, or one and LANGUAGE_NONE, which comes last.
+ *
+ * @return
+ *   An array holding the alias or the system path, and the language of the
+ *   row, or FALSE if there is no row.
+ */
+function redis_path_query($action, $path, array $languages) {
+  $by = $action == 'alias' ? 'source' : 'alias';
+  // As in Drupal core: 'de' is less than 'und' so the order needs to be ASC,
+  // while 'xx-lolspeak' is more than 'und' so the order needs to be DESC.
+  $order = $languages[0] > LANGUAGE_NONE ? 'DESC' : 'ASC';
+  return db_query_range("SELECT $action, language FROM {url_alias} WHERE $by = :path AND language IN (:languages) ORDER BY language $order, pid DESC", 0, 1, array(
+    ':path' => $path,
+    ':languages' => $languages,
+  ))->fetch(PDO::FETCH_NUM);
+}
+
+/**
+ * Store what the database says now about changed rows.
+ *
+ * The values are set, not just removed: a slower request may have read the old
+ * rows, and would store them again.
+ *
+ * @param $rows
+ *   {url_alias} rows, as they were before the change and as they are after it.
+ * @param $open
+ *   TRUE while the change is in a transaction, which may still be rolled back:
+ *   nothing is stored but that every lookup has to ask the database.
+ *
+ * @return
+ *   TRUE if everything has been stored.
+ */
+function redis_path_sync(array $rows, $open) {
+  if (count($rows) > REDIS_PATH_SYNC_MAX) {
+    return (bool) redis_path_backend_call('flush');
+  }
+  $entries = array();
+  foreach ($rows as $row) {
+    foreach (array('alias' => 'source', 'source' => 'alias') as $action => $by) {
+      // With most collations a row also answers without its trailing spaces.
+      $path = rtrim($row[$by], ' ');
+      $value = NULL;
+      if (!$open) {
+        $found = redis_path_query($action, $path, array($row['language']));
+        $value = $found ? $found[0] : FALSE;
+      }
+      $entries[] = array($action, $path, $row['language'], $value);
+    }
+  }
+  return (bool) redis_path_backend_call('save', $entries);
+}
+
+/**
+ * Keep the path lookup backend in line with changed rows.
+ *
+ * Rows changed in a transaction are read and stored when the request ends, and
+ * rows which could not be stored are tried again.
+ *
+ * @param $rows
+ *   See redis_path_sync(). NULL when the request ends.
+ */
+function redis_path_update($rows = NULL) {
+  // Not in drupal_static(), which is reset during batch processing.
+  static $pending = array();
+
+  if (isset($rows)) {
+    $open = Database::getConnection()->inTransaction();
+    if (redis_path_sync($rows, $open) && !$open) {
+      return;
+    }
+    if (!$pending) {
+      drupal_register_shutdown_function('redis_path_update');
+    }
+    // One more than the limit is enough to have everything removed.
+    $pending = array_merge($pending, array_slice($rows, 0, REDIS_PATH_SYNC_MAX + 1 - count($pending)));
+  }
+  elseif ($pending) {
+    $rows = $pending;
+    $pending = array();
+    // The connection may be back.
+    drupal_static_reset('redis_path_backend_get');
+    // Another database may have been left active.
+    $active = db_set_active();
+    // Still in a transaction after a fatal error or an exit: it is not known
+    // here whether it will be committed.
+    redis_path_sync($rows, Database::getConnection()->inTransaction());
+    db_set_active($active);
+  }
 }
 
 /**
@@ -83,6 +214,14 @@ function drupal_lookup_path($action, $path = '', $path_language = NULL) {
     $denyAdmin = (bool)variable_get('path_alias_admin_blacklist', true);
   }
 
+  if ($action == 'wipe') {
+    $cache = array('whitelist' => drupal_path_alias_whitelist_rebuild());
+    return FALSE;
+  }
+  if ($path == '' || !$cache['whitelist'] || ($action != 'alias' && $action != 'source')) {
+    return FALSE;
+  }
+
   // If no language is explicitly specified we default to the current URL
   // language. If we used a language different from the one conveyed by the
   // requested URL, we might end up being unable to check if there is a path
@@ -91,129 +230,48 @@ function drupal_lookup_path($action, $path = '', $path_language = NULL) {
     $path_language = LANGUAGE_NONE;
   }
 
-  if (!empty($path) && isset($cache[$path_language][$action][$path])) {
-    return $cache[$path_language][$action][$path];
+  // Each way and language has its own answers. Unlike in Drupal core, looking
+  // up an older alias of a path does not make it the alias of this path for
+  // the rest of the request.
+  if (isset($cache[$action][$path_language][$path])) {
+    return $cache[$action][$path_language][$path];
   }
 
-  if (!empty($path)) {
-    $path = strtolower(trim($path));
+  // Check the path whitelist, if the top_level part before the first /
+  // is not in the list, then there is no need to do anything further,
+  // it is not in the database.
+  if ($action == 'alias' && !isset($cache['whitelist'][strtok($path, '/')])) {
+    return FALSE;
+  }
+  // Deny admin paths. Even though given entry is an alias, if it conflicts
+  // with an existing admin path just deny any lookup.
+  if ($denyAdmin && path_is_admin($path)) {
+    return FALSE;
   }
 
-  $ret = null;
-  $hashLookup = redis_path_backend_get();
-
-  switch ($action) {
-
-    case 'wipe':
-      $cache = array();
-      $cache['whitelist'] = drupal_path_alias_whitelist_rebuild();
-      break;
-
-    case 'alias':
-      if (empty($path)) {
-        return false;
-      }
-      // Check the path whitelist, if the top_level part before the first /
-      // is not in the list, then there is no need to do anything further,
-      // it is not in the database.
-      if (!isset($cache['whitelist'][strtok($path, '/')])) {
-        return false;
-      }
-      // Deny admin paths.
-      if ($denyAdmin && path_is_admin($path)) {
-        return false;
-      }
-
-      $ret = $hashLookup->lookupAlias($path, $path_language);
-      if (null === $ret) {
-        // Original Drupal algorithm.
-        // This will also update the $path_language variable so Redis will store
-        // the right language (keeps track of LANGUAGE_NONE or specific language
-        // so that default fallback behavior is the same that core).
-        if ($path_language == LANGUAGE_NONE) {
-          $row = db_query_range("SELECT alias, language FROM {url_alias} WHERE source = :source AND language = :language ORDER BY pid DESC", 0, 1, array(
-            ':source' => $path,
-            ':language' => $path_language,
-          ))->fetch(PDO::FETCH_NUM);
-        } else if ($path_language > LANGUAGE_NONE) {
-          $row = db_query_range("SELECT alias, language FROM {url_alias} WHERE source = :source AND language IN (:language) ORDER BY language DESC, pid DESC", 0, 1, array(
-            ':source' => $path,
-            ':language' => array($path_language, LANGUAGE_NONE),
-          ))->fetch(PDO::FETCH_NUM);
-        } else {
-          $row = db_query_range("SELECT alias, language FROM {url_alias} WHERE source = :source AND language IN (:language) ORDER BY language ASC, pid DESC", 0, 1, array(
-            ':source' => $path,
-            ':language' => array($path_language, LANGUAGE_NONE),
-          ))->fetch(PDO::FETCH_NUM);
+  $ret = redis_path_backend_call('lookup', $action, $path, $path_language);
+  if (NULL === $ret) {
+    $languages = array_unique(array($path_language, LANGUAGE_NONE));
+    $found = redis_path_query($action, $path, $languages);
+    // What is read in a transaction may be for this request only.
+    if (!Database::getConnection()->inTransaction()) {
+      // Only what this row proves is stored: when it is in the language asked
+      // for, nothing is known about LANGUAGE_NONE.
+      $values = array_fill_keys($languages, FALSE);
+      if ($found) {
+        if ($found[1] == LANGUAGE_NONE) {
+          $values[LANGUAGE_NONE] = $found[0];
         }
-        // No row keeps the language asked for, so the miss is cached under it.
-        if ($row) {
-          list ($ret, $path_language) = $row;
+        else {
+          $values = array($path_language => $found[0]);
         }
-        // Getting here with a value means we need to cache it
-        if (empty($ret)) {
-          $ret = false;
-        }
-        $hashLookup->saveAlias($path, $ret, $path_language);
       }
-      $cache[$path_language]['alias'][$path] = $ret;
-      if (false !== $ret) {
-        $cache[$path_language]['source'][$ret] = $path;
-      }
-      break;
-
-    case 'source':
-      if (empty($path)) {
-        return false;
-      }
-      // Even thought given entry is an alias, if it conflicts with an
-      // existing admin path just deny any lookup.
-      if ($denyAdmin && path_is_admin($path)) {
-        return false;
-      }
-
-      $ret = $hashLookup->lookupSource($path, $path_language);
-      if (null === $ret) {
-        // Original Drupal algorithm.
-        // This will also update the $path_language variable so Redis will store
-        // the right language (keeps track of LANGUAGE_NONE or specific language
-        // so that default fallback behavior is the same that core).
-        if ($path_language == LANGUAGE_NONE) {
-          $row = db_query_range("SELECT source, language FROM {url_alias} WHERE alias = :alias AND language = :language ORDER BY pid DESC", 0, 1, array(
-            ':alias' => $path,
-            ':language' => LANGUAGE_NONE,
-          ))->fetch(PDO::FETCH_NUM);
-        } else if ($path_language > LANGUAGE_NONE) {
-          $row = db_query_range("SELECT source, language FROM {url_alias} WHERE alias = :alias AND language IN (:language) ORDER BY language DESC, pid DESC", 0, 1, array(
-            ':alias' => $path,
-            ':language' => array($path_language, LANGUAGE_NONE),
-          ))->fetch(PDO::FETCH_NUM);
-        } else {
-          $row = db_query_range("SELECT source, language FROM {url_alias} WHERE alias = :alias AND language IN (:language) ORDER BY language ASC, pid DESC", 0, 1, array(
-            ':alias' => $path,
-            ':language' => array($path_language, LANGUAGE_NONE),
-          ))->fetch(PDO::FETCH_NUM);
-        }
-        // No row keeps the language asked for, so the miss is cached under it.
-        if ($row) {
-          list ($ret, $path_language) = $row;
-        }
-        // Getting here with a value means we need to cache it
-        if (empty($ret)) {
-          $ret = false;
-        } else {
-          $ret = strtolower(trim($ret));
-        }
-        $hashLookup->saveAlias($ret, $path, $path_language);
-      }
-      if (false !== $ret) {
-        $cache[$path_language]['alias'][$ret] = $path;
-      }
-      $cache[$path_language]['source'][$path] = $ret;
-      break;
+      redis_path_backend_call('fill', $action, $path, $values);
+    }
+    $ret = $found ? $found[0] : FALSE;
   }
 
-  return $ret;
+  return $cache[$action][$path_language][$path] = $ret;
 }
 
 /**
@@ -440,6 +498,8 @@ function path_load($conditions) {
   }
   return $select
     ->fields('url_alias')
+    ->orderBy('pid', 'DESC')
+    ->range(0, 1)
     ->execute()
     ->fetchAssoc();
 }
@@ -462,18 +522,17 @@ function path_save(&$path) {
     $path['original'] = path_load($path['pid']);
   }
 
+  // The backend goes first: a hook may throw or exit.
   if (empty($path['pid'])) {
     drupal_write_record('url_alias', $path);
+    redis_path_update(array($path));
     module_invoke_all('path_insert', $path);
   }
   else {
     drupal_write_record('url_alias', $path, array('pid'));
+    redis_path_update(empty($path['original']) ? array($path) : array($path + $path['original'], $path['original']));
     module_invoke_all('path_update', $path);
   }
-  if (!empty($path['original'])) {
-    redis_path_backend_get()->deleteAlias($path['original']['source'], $path['original']['alias'], $path['original']['language']);
-  }
-  redis_path_backend_get()->saveAlias($path['source'], $path['alias'], $path['language']);
 
   // Clear internal properties.
   unset($path['original']);
@@ -496,6 +555,15 @@ function path_delete($criteria) {
   }
   $path = path_load($criteria);
   if (isset($path['source'])) {
+    $select = db_select('url_alias');
+    foreach ($criteria as $field => $value) {
+      $select->condition($field, $value);
+    }
+    $rows = $select
+      ->fields('url_alias')
+      ->range(0, REDIS_PATH_SYNC_MAX + 1)
+      ->execute()
+      ->fetchAll(PDO::FETCH_ASSOC);
     $query = db_delete('url_alias');
     foreach ($criteria as $field => $value) {
       $query
@@ -503,8 +571,8 @@ function path_delete($criteria) {
     }
     $query
       ->execute();
+    redis_path_update($rows);
     module_invoke_all('path_delete', $path);
-    redis_path_backend_get()->deleteAlias($path['source'], $path['alias'], $path['language']);
     drupal_clear_path_cache($path['source']);
   }
 }

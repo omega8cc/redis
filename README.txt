@@ -450,9 +450,12 @@ Path
 ----
 
 Path backend is not used on transactions, it is safe to use in a sharded
-environment. Note that this backend uses a single HASH key per language
-and per way (alias to source or source to alias) and therefore won't benefit
-greatly if not at all from being sharded.
+environment. Note that this backend uses a single HASH key for the whole site
+and therefore won't benefit at all from being sharded.
+
+It answers a path as the newest {url_alias} row does, the page language before
+no language, as Drupal core. path_save() and path_delete() keep it in line; if
+you write into the {url_alias} table yourself, clear all caches afterwards.
 
 Cache
 -----

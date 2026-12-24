@@ -221,6 +221,68 @@ abstract class Redis_Tests_Lock_LockingUnitTestCase extends Redis_Tests_Abstract
         }
     }
 
+    /**
+     * Tests asking for a lock on a connection left in a transaction
+     */
+    public function testLeftTransaction()
+    {
+        $b1 = $this->createLockBackend();
+        // Another thread has its own connection.
+        Redis_Client::reset();
+        $b2 = $this->createLockBackend();
+
+        $client = $b1->getClient();
+
+        $b2->lockAcquire('test1');
+        $client->multi();
+        $s = $b1->lockAcquire('test1');
+        $client->discard();
+        $this->assertFalse($s, "Lock test1 could not be acquired within a transaction");
+
+        $s = $b1->lockAcquire('test1');
+        $this->assertFalse($s, "Lock test1 still belongs to the other thread");
+
+        $b2->lockRelease('test1');
+        $s = $b1->lockAcquire('test1');
+        $this->assertTrue($s, "Lock test1 acquired once the transaction is over");
+    }
+
+    /**
+     * Tests the release of all locks in the states a shutdown may find
+     */
+    public function testReleaseAllAtShutdown()
+    {
+        $b1 = $this->createLockBackend();
+        // Another thread has its own connection.
+        Redis_Client::reset();
+        $b2 = $this->createLockBackend();
+
+        $client = $b1->getClient();
+        $asked  = 0;
+
+        // Without any lock there is nothing to ask for.
+        $b1->setClient(new Redis_Tests_Lock_InterruptedClient($client, 1, function () use (&$asked) {
+            ++$asked;
+        }));
+        $b1->lockReleaseAll();
+        $b1->lockReleaseAll($b1->getLockId());
+        $b1->setClient($client);
+        $this->assertIdentical(0, $asked, "Nothing is sent when there is no lock");
+
+        // The connection has been left in a transaction.
+        $b1->lockAcquire('test1');
+        $client->multi();
+        $b1->lockReleaseAll($b1->getLockId());
+        $client->discard();
+
+        $owner = $b2->getClient()->get($b2->getKey('test1'));
+        $this->assertIdentical($b1->getLockId(), $owner, "Lock test1 is left to its timeout");
+
+        $b1->lockReleaseAll($b1->getLockId());
+        $s = $b2->lockAcquire('test1');
+        $this->assertTrue($s, "Lock test1 has been released once the transaction is over");
+    }
+
     public function testConcurentLock()
     {
         /*

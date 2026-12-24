@@ -20,8 +20,9 @@ class Redis_Lock_Predis extends Redis_Lock_DefaultBackend {
 
     if (!isset($this->_locks[$name])) {
       // A single command: of all the clients asking for a free lock at the same
-      // time, only one gets it.
-      if ($client->set($key, $id, 'NX', 'EX', $timeout)) {
+      // time, only one gets it. On a connection left in a transaction the reply
+      // is QUEUED, and says nothing.
+      if ('OK' == $client->set($key, $id, 'NX', 'EX', $timeout)) {
         // Register the lock.
         return ($this->_locks[$name] = TRUE);
       }
@@ -93,12 +94,20 @@ class Redis_Lock_Predis extends Redis_Lock_DefaultBackend {
       return;
     }
 
-    $id = isset($lock_id) ? $lock_id : $this->getLockId();
+    $client = $this->getClient();
+    $id     = isset($lock_id) ? $lock_id : $this->getLockId();
 
     // We can afford to deal with a slow algorithm here, this should not happen
     // on normal run because we should have removed manually all our locks.
     foreach (array_keys($this->_locks) as $name) {
-      $this->doRelease($this->getKey($name), $id);
+      $key = $this->getKey($name);
+
+      // This runs at shutdown, maybe on a connection which something that died
+      // has left in a transaction. WATCH is an error there, while GET only does
+      // not give our identifier: the lock is left to its timeout.
+      if ($client->get($key) == $id) {
+        $this->doRelease($key, $id);
+      }
     }
   }
 

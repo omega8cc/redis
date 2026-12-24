@@ -212,6 +212,10 @@ function drupal_lookup_path($action, $path = '', $path_language = NULL) {
       $cache['whitelist'] = drupal_path_alias_whitelist_rebuild();
     }
     $denyAdmin = (bool)variable_get('path_alias_admin_blacklist', true);
+    // Connect during bootstrap, even on a site which has no alias to look up:
+    // Drupal's web tests drop the connection settings before they first use
+    // the lock backend, which shares this connection.
+    redis_path_backend_get();
   }
 
   if ($action == 'wipe') {

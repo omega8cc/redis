@@ -524,9 +524,11 @@ class Redis_Cache
 
                 if (!$this->isSharded) {
                       $this->backend->flush();
-                } else if ('cache_path' === $this->bin) {
+                } else if ('cache_path' === $this->bin && defined('LANGUAGE_NONE')) {
                     // The path lookup backend lives in this bin too, and has
-                    // no flush time to check its values against.
+                    // no flush time to check its values against. It is for
+                    // Drupal 7 only, and names a constant Drupal 6 lacks, where
+                    // a module may still have a bin of this name.
                     $className = Redis_Client::getClass('Redis_Alias_');
                     $path = new $className(Redis_Client::getClient(), $this->bin, Redis_Client::getDefaultPrefix($this->bin));
                     $path->flush();

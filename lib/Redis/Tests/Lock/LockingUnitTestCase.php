@@ -236,13 +236,14 @@ abstract class Redis_Tests_Lock_LockingUnitTestCase extends Redis_Tests_Abstract
         $b2->lockAcquire('test1');
         $client->multi();
         $s = $b1->lockAcquire('test1');
-        $client->discard();
         $this->assertFalse($s, "Lock test1 could not be acquired within a transaction");
-
-        $s = $b1->lockAcquire('test1');
-        $this->assertFalse($s, "Lock test1 still belongs to the other thread");
-
         $b2->lockRelease('test1');
+
+        // Whatever comes next must not take it.
+        $client->multi();
+        $client->exec();
+        $this->assertTrue($b2->lockMayBeAvailable('test1'), "Lock test1 has not been taken later on");
+
         $s = $b1->lockAcquire('test1');
         $this->assertTrue($s, "Lock test1 acquired once the transaction is over");
     }
